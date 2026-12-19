@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  BatteryCharging,
   Car,
   ChartColumn,
   ChevronDown,
   ChevronRight,
   Clock,
+  FlaskConical,
   Fuel,
+  Percent,
   Minus,
   Navigation,
   Plus,
@@ -18,12 +21,23 @@ import {
   Wrench,
 } from 'lucide-react';
 
-const DATA_URL = 'https://sheetdb.io/api/v1/ct04953egebq1';
+const SUPABASE_URL =
+  'https://wkllkktopenzqarrxxno.supabase.co/rest/v1/pilot_data?select=*&order=created_at.desc';
+const SUPABASE_KEY = 'sb_publishable_MPx-JsaiGoDs9bYwmKgvoQ_je1DwP0Q';
+
+type SheetRow = Record<string, unknown>;
 
 interface Trip {
   id: string;
   date: string;
   earnings: number;
+  logType: string;
+  shiftHours: number | null;
+  hasNet: boolean;
+  batteryDrain: number | null;
+  isMock: boolean;
+  syncStatus: string;
+  isHistorical: boolean;
 }
 
 interface Driver {
@@ -39,7 +53,14 @@ interface Driver {
   fuelCost: number;
   foodCost: number;
   otherCost: number;
+  platformFee: number;
   estimatedNet: number;
+  keepRate: number | null;
+  completedGross: number;
+  completedDays: number;
+  grossOnlyDays: number;
+  pendingGross: number;
+  pendingDates: string[];
   trips: Trip[];
 }
 
@@ -56,13 +77,114 @@ const EMPTY_DRIVER: Driver = {
   fuelCost: 0,
   foodCost: 0,
   otherCost: 0,
+  platformFee: 0,
   estimatedNet: 0,
+  keepRate: null,
+  completedGross: 0,
+  completedDays: 0,
+  grossOnlyDays: 0,
+  pendingGross: 0,
+  pendingDates: [],
   trips: [],
 };
 
-const parseAmount = (value: unknown): number => {
-  const n = parseFloat(String(value).replace(/[^0-9.-]/g, ''));
-  return isNaN(n) ? 0 : n;
+const toNum = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return isNaN(n) ? null : n;
+};
+
+const numOr0 = (value: unknown): number => toNum(value) ?? 0;
+
+const formatHours = (h: number) => (h % 1 === 0 ? String(h) : h.toFixed(1));
+
+const DRIVER_META: Record<string, { vehicle: string; rating: number; status: string }> = {
+  Francis: { vehicle: 'Toyota Corolla', rating: 4.9, status: 'Online' },
+  Saheed: { vehicle: 'Toyota Corolla', rating: 4.7, status: 'Online' },
+  'Trial Device': { vehicle: 'Test Device — Android', rating: 5, status: 'Online' },
+};
+
+const driverLabel = (name: string) =>
+  name === 'Trial Device' ? 'Trial Device (Android Test)' : name;
+
+const buildDrivers = (rows: SheetRow[]): Driver[] => {
+  const names = Array.from(
+    new Set(rows.map((row) => String(row.driver_name ?? '').trim()).filter(Boolean))
+  );
+  return names.map((name, di) => {
+    const driverRows = rows.filter((row) => String(row.driver_name ?? '').trim() === name);
+    const trips: Trip[] = [];
+    let totalEarnings = 0;
+    let platformFee = 0;
+    let fuelCost = 0;
+    let foodCost = 0;
+    let otherCost = 0;
+    let completedEarnings = 0;
+    let completedNet = 0;
+    let completedDays = 0;
+    let grossOnlyDays = 0;
+    let pendingGross = 0;
+    const pendingDates: string[] = [];
+
+    driverRows.forEach((row, i) => {
+      const earnings = numOr0(row.total_earnings);
+      const estimatedNet = toNum(row.estimated_net);
+      const dateStr = String(row.date ?? '').trim() || `Day ${i + 1}`;
+
+      if (estimatedNet !== null) {
+        totalEarnings += earnings;
+        platformFee += numOr0(row.platform_fee);
+        fuelCost += numOr0(row.fuel_cost);
+        foodCost += numOr0(row.food);
+        otherCost += numOr0(row.other_ops);
+        completedEarnings += earnings;
+        completedNet += estimatedNet;
+        completedDays += 1;
+      } else {
+        pendingGross += earnings;
+        pendingDates.push(dateStr);
+        grossOnlyDays += 1;
+      }
+
+      trips.push({
+        id: `log-${di}-${i + 1}`,
+        date: dateStr,
+        earnings: Math.round(earnings),
+        logType: String(row.log_type ?? '').trim(),
+        shiftHours: toNum(row.shift_length),
+        hasNet: estimatedNet !== null,
+        batteryDrain: toNum(row.battery_drain_pct),
+        isMock: row.is_mock_trip === true,
+        syncStatus: String(row.sync_status ?? '').trim(),
+        isHistorical: row.is_historical === true,
+      });
+    });
+
+    const meta = DRIVER_META[name] || { vehicle: 'Unknown', rating: 5, status: 'Online' };
+    return {
+      id: `drv-${di + 1}`,
+      name,
+      vehicle: meta.vehicle,
+      plate: '---',
+      rating: meta.rating,
+      status: meta.status,
+      shiftHours: driverRows.length * 8,
+      daysTracked: driverRows.length,
+      totalEarnings: Math.round(totalEarnings),
+      platformFee: Math.round(platformFee),
+      fuelCost: Math.round(fuelCost),
+      foodCost: Math.round(foodCost),
+      otherCost: Math.round(otherCost),
+      estimatedNet: Math.round(completedNet),
+      completedGross: Math.round(completedEarnings),
+      completedDays,
+      grossOnlyDays,
+      pendingGross: Math.round(pendingGross),
+      pendingDates,
+      keepRate: completedEarnings > 0 ? (completedNet / completedEarnings) * 100 : null,
+      trips,
+    };
+  });
 };
 
 type Tab = 'dashboard' | 'drivers' | 'trips';
@@ -82,64 +204,22 @@ export default function App() {
   const [newName, setNewName] = useState('');
   const [newVehicle, setNewVehicle] = useState('');
   const [showDriverSelect, setShowDriverSelect] = useState(false);
-
-  const DRIVER_META: Record<string, { vehicle: string; rating: number; status: string }> = {
-    Francis: { vehicle: 'Toyota Corolla', rating: 4.9, status: 'Online' },
-    Saheed: { vehicle: 'Toyota Corolla', rating: 4.7, status: 'Online' },
-  };
+  const [rawRows, setRawRows] = useState<SheetRow[]>([]);
+  const [mode, setMode] = useState<'real' | 'mock'>('real');
 
   useEffect(() => {
-    fetch(DATA_URL)
+    fetch(SUPABASE_URL, {
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+      },
+    })
       .then((res) => {
         if (!res.ok) throw Error(`Failed to load data (HTTP ${res.status})`);
         return res.json();
       })
-      .then((data: Record<string, string>[]) => {
-        if (data.length === 0) {
-          setLoading(false);
-          return;
-        }
-        const driverNames = Array.from(
-          new Set(data.map((row) => (row['Driver Name '] || '').trim()).filter(Boolean))
-        );
-        const builtDrivers: Driver[] = driverNames.map((name, di) => {
-          const rows = data.filter((row) => (row['Driver Name '] || '').trim() === name);
-          const totals = { totalEarnings: 0, fuelCost: 0, foodCost: 0, otherCost: 0 };
-          const trips: Trip[] = rows.map((row, i) => {
-            const earnings = parseAmount(row['Total Earnings']);
-            totals.totalEarnings += earnings;
-            totals.fuelCost += parseAmount(row['Fuel Cost']);
-            totals.foodCost += parseAmount(row.Food);
-            totals.otherCost += parseAmount(row['Other Ops']);
-            return {
-              id: `log-${di}-${i + 1}`,
-              date: row.Date || `Day ${i + 1}`,
-              earnings: Math.round(earnings),
-            };
-          });
-          const meta = DRIVER_META[name] || { vehicle: 'Unknown', rating: 5, status: 'Online' };
-          return {
-            id: `drv-${di + 1}`,
-            name,
-            vehicle: meta.vehicle,
-            plate: '---',
-            rating: meta.rating,
-            status: meta.status,
-            shiftHours: rows.length * 8,
-            daysTracked: rows.length,
-            totalEarnings: Math.round(totals.totalEarnings),
-            fuelCost: Math.round(totals.fuelCost),
-            foodCost: Math.round(totals.foodCost),
-            otherCost: Math.round(totals.otherCost),
-            estimatedNet: Math.round(
-              totals.totalEarnings - totals.fuelCost - totals.foodCost - totals.otherCost
-            ),
-            trips,
-          };
-        });
-        setDrivers(builtDrivers);
-        const francis = builtDrivers.find((d) => d.name === 'Francis');
-        setSelectedId(francis ? francis.id : builtDrivers[0]?.id || '');
+      .then((data: SheetRow[]) => {
+        setRawRows(Array.isArray(data) ? data : []);
         setLoading(false);
       })
       .catch((e: Error) => {
@@ -148,22 +228,39 @@ export default function App() {
       });
   }, []);
 
+  useEffect(() => {
+    const filtered = rawRows.filter((row) =>
+      mode === 'mock' ? row.is_mock_trip === true : row.is_mock_trip !== true
+    );
+    const built = buildDrivers(filtered);
+    setDrivers(built);
+    // Always reset selection when the mode or data changes:
+    // Francis if present, else first driver, else none (empty state shows)
+    setSelectedId(
+      built.find((d) => d.name === 'Francis')?.id || built[0]?.id || ''
+    );
+  }, [rawRows, mode, loading]);
+
   const driver = useMemo(
     () => drivers.find((d) => d.id === selectedId) || drivers[0] || EMPTY_DRIVER,
     [drivers, selectedId]
   );
 
   const grossEarnings = driver.totalEarnings;
+  const summaryGross = driver.completedGross;
+  const completedDays = driver.completedDays;
+  const grossOnlyDays = driver.grossOnlyDays;
   const fuelCost = driver.fuelCost;
   const foodCost = driver.foodCost;
   const otherCost = driver.otherCost || 0;
-  const totalExpenses = fuelCost + foodCost + otherCost;
+  const platformFee = driver.platformFee;
+  const totalExpenses = platformFee + fuelCost + foodCost + otherCost;
   const netEarnings = driver.estimatedNet;
   const daysTracked = driver.daysTracked;
 
-  const fuelPct = grossEarnings > 0 ? (fuelCost / grossEarnings * 100).toFixed(1) : '0.0';
-  const expensePct = grossEarnings > 0 ? (totalExpenses / grossEarnings * 100).toFixed(1) : '0.0';
-  const keepPct = grossEarnings > 0 ? (netEarnings / grossEarnings * 100).toFixed(1) : '0.0';
+  const fuelPct = summaryGross > 0 ? (fuelCost / summaryGross * 100).toFixed(1) : '0.0';
+  const expensePct = summaryGross > 0 ? (totalExpenses / summaryGross * 100).toFixed(1) : '0.0';
+  const keepPct = driver.keepRate !== null ? driver.keepRate.toFixed(1) : null;
 
   const adjustAmount = (field: CostField, delta: number) => {
     setDrivers((prev) =>
@@ -222,7 +319,7 @@ export default function App() {
                 onClick={() => setTab('drivers')}
               >
                 <h1 className="font-bold text-base tracking-wide text-white flex items-center gap-1">
-                  {driver.name}
+                  {driverLabel(driver.name)}
                   <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                 </h1>
               </div>
@@ -259,14 +356,14 @@ export default function App() {
             </div>
           )}
 
-          {!loading && !error && drivers.length === 0 && (
+          {!loading && !error && drivers.length === 0 && mode === 'real' && (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <p className="text-sm text-slate-400">No driver records found.</p>
             </div>
           )}
 
           {/* Dashboard tab */}
-          {tab === 'dashboard' && !loading && !error && drivers.length > 0 && (
+          {tab === 'dashboard' && !loading && !error && (drivers.length > 0 || mode === 'mock') && (
             <>
               {/* Driver selector */}
               <div className="relative">
@@ -276,7 +373,7 @@ export default function App() {
                 >
                   <span className="flex items-center gap-2">
                     <Car className="w-4 h-4 text-[#FF6600]" />
-                    {driver.name}
+                    {driver.name ? driverLabel(driver.name) : 'No driver yet'}
                   </span>
                   <ChevronDown
                     className={`w-4 h-4 text-slate-400 transition-transform ${showDriverSelect ? 'rotate-180' : ''}`}
@@ -299,7 +396,7 @@ export default function App() {
                       >
                         <span className="flex items-center gap-2">
                           <Car className="w-3.5 h-3.5" />
-                          {d.name}
+                          {driverLabel(d.name)}
                         </span>
                         <span className="text-[11px] text-slate-500">
                           ₦{d.estimatedNet.toLocaleString()}
@@ -310,6 +407,41 @@ export default function App() {
                 )}
               </div>
 
+              {/* Real vs mock toggle */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => setMode('real')}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                    mode === 'real'
+                      ? 'bg-[#FF6600]/15 border-[#FF6600]/40 text-[#FF6600]'
+                      : 'bg-[#112640] border-slate-800/80 text-slate-400 hover:border-slate-700'
+                  }`}
+                >
+                  <TrendingUp className="w-3.5 h-3.5" /> Real Pilot
+                </button>
+                <button
+                  onClick={() => setMode('mock')}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                    mode === 'mock'
+                      ? 'bg-[#FF6600]/15 border-[#FF6600]/40 text-[#FF6600]'
+                      : 'bg-[#112640] border-slate-800/80 text-slate-400 hover:border-slate-700'
+                  }`}
+                >
+                  <FlaskConical className="w-3.5 h-3.5" /> Trial Mock Trips
+                </button>
+              </div>
+
+              {drivers.length === 0 ? (
+                <div className="p-8 text-center bg-[#112640] rounded-2xl border border-slate-800/80">
+                  <p className="text-sm font-semibold text-slate-300">
+                    No trial mock trips logged yet.
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Android 30-day background trial not started.
+                  </p>
+                </div>
+              ) : (
+              <>
               {/* Net earnings hero */}
               <section className="bg-gradient-to-b from-[#0F2540] to-[#0D2137] rounded-3xl p-5 border border-slate-800/90 shadow-xl relative overflow-hidden text-center">
                 <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-48 h-48 bg-[#FF6600]/10 blur-3xl rounded-full pointer-events-none" />
@@ -332,14 +464,16 @@ export default function App() {
                         Gross Earnings
                       </span>
                       <span className="text-sm font-bold text-white">
-                        ₦{grossEarnings.toLocaleString()}
+                        ₦{summaryGross.toLocaleString()}
                       </span>
                     </div>
                     <div className="bg-[#163150]/60 p-2.5 rounded-xl border border-slate-800/50">
                       <span className="text-[10px] text-slate-400 block uppercase font-medium">
                         Keep Rate
                       </span>
-                      <span className="text-sm font-bold text-[#FF6600]">{keepPct}%</span>
+                      <span className="text-sm font-bold text-[#FF6600]">
+                        {keepPct !== null ? `${keepPct}%` : '—'}
+                      </span>
                     </div>
                     <div className="bg-[#163150]/60 p-2.5 rounded-xl border border-slate-800/50">
                       <span className="text-[10px] text-slate-400 block uppercase font-medium">
@@ -348,6 +482,9 @@ export default function App() {
                       <span className="text-sm font-bold text-white">{daysTracked}</span>
                     </div>
                   </div>
+                  <p className="text-[10px] text-slate-500 mt-3">
+                    {completedDays} completed expense days • {grossOnlyDays} gross-only days pending
+                  </p>
                 </div>
               </section>
 
@@ -373,12 +510,12 @@ export default function App() {
                         <TrendingUp className="w-4 h-4" />
                       </div>
                       <div>
-                        <h3 className="text-xs font-semibold text-white">Total Earnings</h3>
-                        <p className="text-[11px] text-slate-400">Total ride fares & tips</p>
+                        <h3 className="text-xs font-semibold text-white">Total Earnings (Completed)</h3>
+                        <p className="text-[11px] text-slate-400">Completed expense days only</p>
                       </div>
                     </div>
                     <span className="text-base font-bold text-emerald-400">
-                      ₦{grossEarnings.toLocaleString()}
+                      ₦{summaryGross.toLocaleString()}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 pt-1">
@@ -408,6 +545,31 @@ export default function App() {
                       <Plus className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                </div>
+
+                {driver.pendingGross > 0 && (
+                  <p className="text-[10px] text-amber-400/90 px-1">
+                    + ₦{driver.pendingGross.toLocaleString()} gross-only pending expenses
+                    {driver.pendingDates.length > 0
+                      ? ` (${driver.pendingDates.join(', ')})`
+                      : ''}
+                  </p>
+                )}
+
+                {/* Platform fees */}
+                <div className="bg-[#112640] rounded-xl p-2.5 border border-slate-800/80 shadow-sm flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 rounded-lg bg-slate-500/10 text-slate-300 border border-slate-500/20">
+                      <Percent className="w-3.5 h-3.5" />
+                    </div>
+                    <div>
+                      <h3 className="text-[11px] font-semibold text-white">Platform Fees</h3>
+                      <p className="text-[10px] text-slate-400">App commission</p>
+                    </div>
+                  </div>
+                  <span className="text-xs font-bold text-slate-300">
+                    -₦{platformFee.toLocaleString()}
+                  </span>
                 </div>
 
                 {/* Fuel cost */}
@@ -553,30 +715,41 @@ export default function App() {
                 </div>
                 <div className="h-3 w-full bg-slate-800 rounded-full overflow-hidden flex">
                   <div
-                    style={{ width: `${Math.min(100, Math.max(0, Number(keepPct)))}%` }}
+                    style={{
+                      width: `${keepPct !== null ? Math.min(100, Math.max(0, Number(keepPct))) : 0}%`,
+                    }}
                     className="bg-[#FF6600] h-full transition-all duration-300"
                     title="Net Keep"
                   />
                   <div
-                    style={{ width: `${grossEarnings > 0 ? fuelCost / grossEarnings * 100 : 0}%` }}
+                    style={{ width: `${summaryGross > 0 ? platformFee / summaryGross * 100 : 0}%` }}
+                    className="bg-slate-500 h-full transition-all duration-300"
+                    title="Platform Fees"
+                  />
+                  <div
+                    style={{ width: `${summaryGross > 0 ? fuelCost / summaryGross * 100 : 0}%` }}
                     className="bg-amber-400 h-full transition-all duration-300"
                     title="Fuel"
                   />
                   <div
-                    style={{ width: `${grossEarnings > 0 ? foodCost / grossEarnings * 100 : 0}%` }}
+                    style={{ width: `${summaryGross > 0 ? foodCost / summaryGross * 100 : 0}%` }}
                     className="bg-rose-400 h-full transition-all duration-300"
                     title="Food"
                   />
                   <div
-                    style={{ width: `${grossEarnings > 0 ? otherCost / grossEarnings * 100 : 0}%` }}
+                    style={{ width: `${summaryGross > 0 ? otherCost / summaryGross * 100 : 0}%` }}
                     className="bg-cyan-400 h-full transition-all duration-300"
                     title="Other Ops"
                   />
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-slate-400 pt-1">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] text-slate-400 pt-1">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-[#FF6600]" />
                     <span>Net (₦{netEarnings.toLocaleString()})</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-slate-500" />
+                    <span>Fees (₦{platformFee.toLocaleString()})</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
@@ -621,6 +794,36 @@ export default function App() {
                           <div>
                             <span className="text-xs font-semibold text-white">{trip.date}</span>
                             <p className="text-[11px] text-slate-400 mt-0.5">Daily Earnings</p>
+                            <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                              {!trip.hasNet && (
+                                <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-400 border border-amber-500/30">
+                                  Gross only
+                                </span>
+                              )}
+                              {trip.logType && (
+                                <span
+                                  className={`text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-md border ${
+                                    trip.logType.toLowerCase() === 'auto'
+                                      ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+                                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                                  }`}
+                                >
+                                  {trip.logType.toUpperCase()}
+                                </span>
+                              )}
+                              {trip.shiftHours !== null && trip.shiftHours > 0 && (
+                                <span className="text-[9px] font-semibold text-slate-400 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-800/80 border border-slate-700/60">
+                                  <Clock className="w-2.5 h-2.5 text-[#FF6600]" />
+                                  {formatHours(trip.shiftHours)}h
+                                </span>
+                              )}
+                              {trip.batteryDrain !== null && (
+                                <span className={`text-[9px] font-semibold flex items-center gap-1 px-1.5 py-0.5 rounded-md ${trip.batteryDrain > 5 ? 'text-rose-400 bg-rose-500/10 border border-rose-500/30' : 'text-amber-400 bg-amber-500/10 border border-amber-500/30'}`}>
+                                  <BatteryCharging className="w-2.5 h-2.5" />
+                                  {trip.batteryDrain.toFixed(1)}% drain
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                         <span className="text-sm font-bold text-emerald-400">
@@ -631,6 +834,8 @@ export default function App() {
                   )}
                 </div>
               </section>
+              </>
+              )}
             </>
           )}
 
@@ -672,7 +877,7 @@ export default function App() {
                         <div className="flex items-center gap-2">
                           <div>
                             <div className="flex items-center gap-2">
-                              <h3 className="text-xs font-bold text-white">{d.name}</h3>
+                              <h3 className="text-xs font-bold text-white">{driverLabel(d.name)}</h3>
                               {isActive && (
                                 <span className="text-[10px] bg-[#FF6600]/20 text-[#FF6600] px-2 py-0.5 rounded-full font-semibold">
                                   Active
@@ -710,16 +915,16 @@ export default function App() {
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <h2 className="text-sm font-bold text-white">{driver.name}'s Shift Logs</h2>
+                  <h2 className="text-sm font-bold text-white">{driverLabel(driver.name)}'s Shift Logs</h2>
                   <p className="text-xs text-slate-400">Detailed ride history & breakdown</p>
                 </div>
               </div>
               <div className="bg-[#112640] p-4 rounded-2xl border border-slate-800/80 space-y-3">
                 <div className="grid grid-cols-2 gap-2 text-center">
                   <div className="bg-[#0A1A2E] p-3 rounded-xl border border-slate-800">
-                    <span className="text-[10px] text-slate-400 block">Gross Revenue</span>
+                    <span className="text-[10px] text-slate-400 block">Gross Revenue (Completed)</span>
                     <span className="text-lg font-bold text-emerald-400">
-                      ₦{driver.totalEarnings.toLocaleString()}
+                      ₦{summaryGross.toLocaleString()}
                     </span>
                   </div>
                   <div className="bg-[#0A1A2E] p-3 rounded-xl border border-slate-800">
@@ -770,6 +975,36 @@ export default function App() {
                   <div>
                     <p className="text-xs font-bold text-white">{trip.date}</p>
                     <p className="text-[11px] text-slate-400 mt-0.5">Daily Earnings</p>
+                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                      {!trip.hasNet && (
+                        <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-400 border border-amber-500/30">
+                          Gross only
+                        </span>
+                      )}
+                      {trip.logType && (
+                        <span
+                          className={`text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-md border ${
+                            trip.logType.toLowerCase() === 'auto'
+                              ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+                              : 'bg-slate-800 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          {trip.logType.toUpperCase()}
+                        </span>
+                      )}
+                      {trip.shiftHours !== null && trip.shiftHours > 0 && (
+                        <span className="text-[9px] font-semibold text-slate-400 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-800/80 border border-slate-700/60">
+                          <Clock className="w-2.5 h-2.5 text-[#FF6600]" />
+                          {formatHours(trip.shiftHours)}h
+                        </span>
+                      )}
+                      {trip.batteryDrain !== null && (
+                        <span className={`text-[9px] font-semibold flex items-center gap-1 px-1.5 py-0.5 rounded-md ${trip.batteryDrain > 5 ? 'text-rose-400 bg-rose-500/10 border border-rose-500/30' : 'text-amber-400 bg-amber-500/10 border border-amber-500/30'}`}>
+                          <BatteryCharging className="w-2.5 h-2.5" />
+                          {trip.batteryDrain.toFixed(1)}% drain
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <span className="text-sm font-bold text-emerald-400">
                     +₦{trip.earnings.toLocaleString()}
@@ -942,7 +1177,14 @@ export default function App() {
                     fuelCost: 0,
                     foodCost: 0,
                     otherCost: 0,
+                    platformFee: 0,
                     estimatedNet: 0,
+                    keepRate: null,
+                    completedGross: 0,
+                    completedDays: 0,
+                    grossOnlyDays: 0,
+                    pendingGross: 0,
+                    pendingDates: [],
                     trips: [],
                   };
                   setDrivers((prev) => [...prev, newDriver]);
@@ -988,3 +1230,5 @@ export default function App() {
     </div>
   );
 }
+
+  
