@@ -28,7 +28,7 @@ DriveGuard is a mobile-first financial companion for Lagos ride-hailing drivers 
 - **Fuel:** ₦99,829 (54.0% of completed gross)
 - **Food:** ₦4,500
 - **True Net:** ₦66,181
-- **Keep Rate:** 35.8%
+- **Aggregate Keep Rate:** 35.8% (True Net ÷ Gross across 5 completed-expense days)
 - **Gross-only pending expenses:** ₦102,461 (Nov 3, Nov 4, Nov 5)
 
 ### Saheed (2024 Baseline)
