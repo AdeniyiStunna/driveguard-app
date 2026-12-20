@@ -469,7 +469,7 @@ export default function App() {
                     </div>
                     <div className="bg-[#163150]/60 p-2.5 rounded-xl border border-slate-800/50">
                       <span className="text-[10px] text-slate-400 block uppercase font-medium">
-                        Keep Rate
+                        Aggregate Keep Rate
                       </span>
                       <span className="text-sm font-bold text-[#FF6600]">
                         {keepPct !== null ? `${keepPct}%` : '—'}
@@ -1230,5 +1230,3 @@ export default function App() {
     </div>
   );
 }
-
-  
