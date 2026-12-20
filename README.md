@@ -1,6 +1,6 @@
 # DriveGuard — Driver Fintech MVP
 
-DriveGuard is a mobile-first financial companion for Lagos ride-hailing drivers (Bolt, inDrive). Platforms display gross earnings while fuel costs and hidden commissions erode take-home pay. DriveGuard calculates **True Estimated Net** and **Keep Rate** so drivers know what they actually keep.
+DriveGuard is a mobile first financial companion for Lagos ride hailing drivers (Bolt, inDrive). Platforms display gross earnings while fuel costs and hidden commissions erode take home pay. DriveGuard calculates **True Estimated Net** and **Keep Rate** so drivers know what they actually keep.
 
 - **Company:** DriveGuard Technologies Ltd (CAC name reserved; incorporation scheduled Jan/early Feb 2027)
 - **Founder:** Bakare Sodiq Adeniyi
